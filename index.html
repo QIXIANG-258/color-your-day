@@ -91,8 +91,8 @@ try {
   </div>
 </div>
 
-<!-- 数据先于逻辑加载（defer 保序）：QB_COLORS 是 365 条全文 -->
-<script src="assets/js/colors_data.js" defer></script>
+<!-- 首屏只加载 3.6 KB 色号索引（defer 保序）；点开弹窗再按需加载当日 10 条分片（~6.4 KB Brotli） -->
+<script src="assets/js/colors_index.js" defer></script>
 <script src="assets/js/app.js" defer></script>
 </body>
 </html>

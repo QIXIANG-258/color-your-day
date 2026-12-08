@@ -24,6 +24,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "data")
 OUT = os.path.join(ROOT, "assets", "js", "colors_data.js")
+OUT_INDEX = os.path.join(ROOT, "assets", "js", "colors_index.js")
+OUT_CHUNKS = os.path.join(ROOT, "assets", "data", "colors")
+CD_CHUNK = 10
 
 # 编译顺序 = 首页每日轮换的顺序
 FILES = [
@@ -152,7 +155,7 @@ def load():
 
 
 def render(items):
-    """单文件全文：全部字段按固定顺序输出（hex 就地保留，不再分两层）。"""
+    """单文件全文：全部字段按固定顺序输出（保留供离线/外部引用兼容）。"""
     parts = []
     for cat, where, it in items:
         lines = []
@@ -162,6 +165,38 @@ def render(items):
                 lines.append("    %s: %s" % (k, js_str(v)))
         parts.append("  {\n" + ",\n".join(lines) + "\n  }")
     return HEAD + ",\n".join(parts) + "\n];\n"
+
+
+def render_index(items):
+    """首屏轻量索引（3.6 KB）：只含 365 个色号，顺序 = 每日轮换顺序。"""
+    rows = ["  %s" % js_str(it["hex"]) for _cat, _where, it in items]
+    return "/* Color Your Day 轻量索引（自动生成，勿手改） */\nwindow.QB_COLORS = [\n" + ",\n".join(rows) + "\n];\n"
+
+
+def render_chunks(items):
+    """按 CD_CHUNK 条切片的按需全文包（约 6.4 KB Brotli / 片）。"""
+    chunks = []
+    for base in range(0, len(items), CD_CHUNK):
+        batch = []
+        for _cat, _where, it in items[base:base + CD_CHUNK]:
+            obj = {}
+            for k in ITEM_ORDER:
+                if k == "hex":
+                    continue
+                v = it.get(k)
+                if v:
+                    obj[k] = v
+            batch.append(obj)
+        tag = "c%02d.js" % (base // CD_CHUNK)
+        payload = json.dumps(batch, ensure_ascii=False, separators=(",", ":"))
+        payload = payload.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        js = (
+            "(function(g,b,d){g.QB_COLORS_FULL=g.QB_COLORS_FULL||[];"
+            "for(var i=0;i<d.length;i++)g.QB_COLORS_FULL[b+i]=d[i];})"
+            "(window,%d,%s);\n" % (base, payload)
+        )
+        chunks.append((tag, js))
+    return chunks
 
 
 def kb(s):
@@ -235,6 +270,8 @@ def main():
         print("  (无告警)")
 
     js = render(items)
+    js_index = render_index(items)
+    chunks = render_chunks(items)
 
     counts = {}
     for cat, where, it in items:
@@ -249,13 +286,20 @@ def main():
     print("  %-26s %-14s %2d 条" % ("合计", "", len(items)))
 
     if want_check:
-        old = ""
-        if os.path.exists(OUT):
-            old = io.open(OUT, encoding="utf-8").read()
-        if old == js:
-            print("\n--check：产物与源数据一致。")
+        bad = []
+        targets = [(OUT, js), (OUT_INDEX, js_index)] + [
+            (os.path.join(OUT_CHUNKS, tag), txt) for tag, txt in chunks
+        ]
+        for p, text in targets:
+            old = io.open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+            if old != text:
+                bad.append(os.path.relpath(p, ROOT))
+        if not bad:
+            print("\n--check：全部产物（含 %d 个分片）与源数据一致。" % len(chunks))
             return 0
-        print("\n--check：产物与源数据不一致，需要重新编译。")
+        print("\n--check：以下产物与源数据不一致，需要重新编译：")
+        for b in bad:
+            print("  - " + b)
         return 1
 
     # 顺序一致性自检：hex 条数必须等于条目数（方阵的「今日色」按下标算）
@@ -270,9 +314,23 @@ def main():
         print("   未写盘。")
         return 2
 
-    changed = write_if_changed(OUT, js)
-    print("\n%s %s（%.1f KB）" % ("已写出" if changed else "未变化",
-                                  os.path.relpath(OUT, ROOT), kb(js)))
+    for p, text in ((OUT, js), (OUT_INDEX, js_index)):
+        changed = write_if_changed(p, text)
+        print("\n%s %s（%.1f KB）" % ("已写出" if changed else "未变化",
+                                      os.path.relpath(p, ROOT), kb(text)))
+    ch_written = 0
+    keep_tags = set()
+    for tag, text in chunks:
+        keep_tags.add(tag)
+        if write_if_changed(os.path.join(OUT_CHUNKS, tag), text):
+            ch_written += 1
+    if os.path.isdir(OUT_CHUNKS):
+        for fn in os.listdir(OUT_CHUNKS):
+            if fn.endswith(".js") and fn not in keep_tags:
+                os.remove(os.path.join(OUT_CHUNKS, fn))
+    print("\n分片 %s：%d 个文件（更新 %d 个，总 %.1f KB）" % (
+        os.path.relpath(OUT_CHUNKS, ROOT), len(chunks), ch_written,
+        sum(kb(t) for _, t in chunks)))
     return 0
 
 

@@ -176,30 +176,24 @@ html.theme-cut .cd-bg{
      CLS 实测 0.1166。N 列等宽 + 每格 aspect-ratio:1，内容高度恒等于宽度，
      所以这一条本身就等价于「8 行方格 + 7 条缝」的高度，不会与实际内容冲突。 */
   aspect-ratio:1;
+  isolation:isolate;
+  contain:layout style;
 }
 /* 逐块浮现。延迟按「在这条斜轴上的位置」错开（--cd-t 由 JS 逐块写进来），
    读起来就是一道从暗角扫向亮角的波。轴的走向由主题定：深色是左下 → 右上，
    浅色镜像成右上 → 左下（app.js 的 cdRev()），所以切主题时方阵从另一个角重铺。 */
 .cd-cell{
   /* 磁贴隆起量 0…1。光标滑过时由 JS 按「到光标的距离」逐帧写进来，
-     位移 / 放大 / 投影三件事全由这一个数算出来 —— 写一个变量比往 64 个元素上
-     分别写 transform + box-shadow 便宜，也不会三处里漏改一处。 */
+     位移 / 放大由这一个变量驱动，只过渡合成属性 transform。 */
   --cd-f:0;
   display:block;aspect-ratio:1;border-radius:2px;position:relative;
   transform-origin:50% 50%;
   transform:translateY(calc(var(--cd-f) * -4px)) scale(calc(1 + var(--cd-f) * .26));
-  /* 投影的负 spread 不能给太大：格子本身被放大了 26%，投影盒子比它小一圈、
-     又只往下挪几像素的话，会整块藏在格子背后 —— 深底上本来就看不见，
-     浅底上也白给了。留 3px 收边 + 9px 下压，浅底上刚好露出 6px 的影子。 */
-  box-shadow:0 calc(var(--cd-f) * 9px) calc(var(--cd-f) * 20px) calc(var(--cd-f) * -3px)
-             rgba(0,0,0,calc(var(--cd-f) * .42));
-  /* 缓动放在这里、而不是每帧算插值：JS 每帧把目标值写进去，
-     这一条 transition 让每块都在「追」自己的目标 —— 连续划过时连成一片波，
-     而不是一格一格地跳。 */
-  transition:transform .16s var(--ease),box-shadow .16s var(--ease);
+  transition:transform .16s var(--ease);
   opacity:0;animation:cdCellIn .68s var(--ease) both;
   animation-delay:calc(var(--cd-t,0) * .5s + .26s);
 }
+.cd-cell.cd-up{box-shadow:0 8px 18px -3px rgba(0,0,0,.34)}
 /* 浮现动画动的是 scale / translate（都是独立属性），**不是** transform ——
    animation-fill-mode:both 的结束态会一直生效，动 transform 的话它会把
    行内样式里的位移整个压掉，磁贴效果根本不出现。这几个属性各算各的，互不覆盖。
@@ -265,7 +259,8 @@ html.theme-cut .cd-bg{
 #cdModal.open{display:flex}
 .cd-bg{
   position:absolute;inset:0;background:var(--scrim-fog,var(--scrim-b));
-  -webkit-backdrop-filter:blur(15px) saturate(.9);backdrop-filter:blur(15px) saturate(.9);
+  -webkit-backdrop-filter:blur(8px) saturate(.92);backdrop-filter:blur(8px) saturate(.92);
+  will-change:opacity;contain:strict;
   animation:cdFade .38s var(--ease) both;
 }
 .cd-card{
@@ -331,6 +326,8 @@ html.theme-cut .cd-bg{
 
 @media (max-width:760px){
   #cdModal{padding:14px;align-items:flex-start}
+  .cd-bg{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(12,12,12,.86)}
+  html[data-theme="light"] .cd-bg{background:rgba(240,238,234,.92)}
   .cd-card{max-height:92dvh}
   .cd-detail{grid-template-columns:minmax(0,1fr)}   /* 窄屏竖排，竖线改横线 */
   .cd-left{border-right:0;border-bottom:1px solid var(--line)}

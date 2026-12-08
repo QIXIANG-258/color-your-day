@@ -249,10 +249,36 @@
     if (!m.hex && c.hex) m.hex = c.hex;
     return m;
   }
-    /* 独立版只有一个数据文件：QB_COLORS 本身就是全文，无需再拉第二层。
-     保留同名函数与「返回 Promise」的约定，cdReveal() 里的
-     cdLoadFull().then(...) 一个字不用改。 */
-  function cdLoadFull() { return Promise.resolve(); }
+  /* 首屏只加载 3.6 KB 索引层（colors_index.js）；打开色卡弹窗时按 10 条/片
+     懒加载当日分片（assets/data/colors/cXX.js，约 6.4 KB Brotli）。
+     若页面直接加载了整份 colors_data.js（c 已含 zh），则直接 resolve 零请求。 */
+  var cdJsBase = (function () {
+    var me = document.currentScript && document.currentScript.src;
+    return me ? me.replace(/app\.js(\?.*)?$/, "") : "assets/js/";
+  })();
+  var CD_CHUNK = 10;
+  var cdChunkP = {};
+  function cdLoadFull(idx) {
+    var t0 = cdToday();
+    if (t0 && (t0.zh || t0.en || t0.histZh || t0.histEn)) return Promise.resolve();
+    if (idx == null) idx = t0 ? t0.i : null;
+    if (idx == null) return Promise.resolve();
+    if (window.QB_COLORS_FULL && window.QB_COLORS_FULL[idx]) return Promise.resolve();
+    var ck = Math.floor(idx / CD_CHUNK);
+    var tag = (ck < 10 ? "0" : "") + ck;
+    if (cdChunkP[tag]) return cdChunkP[tag];
+    cdChunkP[tag] = new Promise(function (res) {
+      var s = document.createElement("script");
+      s.src = cdJsBase + "../data/colors/c" + tag + ".js";
+      s.onload = function () {
+        if (!window.QB_COLORS_FULL || !window.QB_COLORS_FULL[idx]) delete cdChunkP[tag];
+        res();
+      };
+      s.onerror = function () { delete cdChunkP[tag]; res(); };
+      document.head.appendChild(s);
+    });
+    return cdChunkP[tag];
+  }
 
   /* 按「日历日」算下标。用 Date.UTC 而不是本地午夜：
      本地午夜的时间戳在夏令时切换那天会差 23 或 25 小时，
@@ -423,23 +449,32 @@
     var geo = cdTileGeom(g.width, g.height);
     if (!geo) return;
     var x = cdTilePt.x - g.left, y = cdTilePt.y - g.top;
-    var cells = els.cdGrid.children, pts = geo.pts;
+    var cells = els.cdGrid.children, pts = geo.pts, anyUp = false;
     for (var i = 0; i < cells.length; i++) {
       var cw = pts[i * 3 + 2], dx = x - pts[i * 3], dy = y - pts[i * 3 + 1];
       var d2 = (dx * dx + dy * dy) / (cw * cw * CD_TILE_R * CD_TILE_R);
       var f = d2 < 1 ? 1 - d2 : 0;
       f = f * f;                             /* 再平方：收得更紧，只有近处那几块跳得出来 */
       if (f < 0.004) f = 0;
+      else f = Math.round(f * 100) / 100;
+      if (f) anyUp = true;
       var c = cells[i];
       if (c.__cdF === f) continue;           /* 值没变就别碰 DOM */
       c.__cdF = f;
       if (f) {
-        c.style.setProperty("--cd-f", f.toFixed(3));
-        c.style.zIndex = String(1 + Math.round(f * 30));   /* 隆起的块压住邻居 */
+        c.style.setProperty("--cd-f", String(f));
+        var z = 1 + Math.round(f * 30);
+        if (c.__cdZ !== z) { c.__cdZ = z; c.style.zIndex = String(z); }
+        var up = f >= 0.25;
+        if (c.__cdUp !== up) { c.__cdUp = up; c.classList.toggle("cd-up", up); }
       } else {
         c.style.removeProperty("--cd-f");
-        c.style.zIndex = "";
+        if (c.__cdZ) { c.__cdZ = 0; c.style.zIndex = ""; }
+        if (c.__cdUp) { c.__cdUp = false; c.classList.remove("cd-up"); }
       }
+    }
+    if (!anyUp && (x < -g.width * 0.4 || x > g.width * 1.4 || y < -g.height * 0.4 || y > g.height * 1.4)) {
+      cdTilePt = null;
     }
   }
 
@@ -458,8 +493,10 @@
       var c = cells[i];
       if (c.__cdF || c.style.zIndex) {
         c.__cdF = 0;
+        c.__cdZ = 0;
         c.style.removeProperty("--cd-f");
         c.style.zIndex = "";
+        if (c.__cdUp) { c.__cdUp = false; c.classList.remove("cd-up"); }
       }
     }
   }
@@ -545,93 +582,97 @@
      一次性 canvas，粒子放完自己摘掉；prefers-reduced-motion 直接不画。
      礼花颜色就用颜色库里的色 —— 和这个板块是同一份数据。 */
   var CD_CONF_N = 132;
-  var cdConf = null;
+  var cdConf = null, cdConfPal = null, cdPopTimer = 0;
   function cdConfettiStop() {
     if (!cdConf) return;
     if (cdConf.raf) window.cancelAnimationFrame(cdConf.raf);
     if (cdConf.cv && cdConf.cv.parentNode) cdConf.cv.parentNode.removeChild(cdConf.cv);
     cdConf = null;
   }
-  /* 太暗的色（最黑的黑那种）在深色雾化层上等于看不见，做礼花时先剔掉 */
+  /* 太暗的色（最黑的黑那种）在深色雾化层上等于看不见，做礼花时先剔掉（缓存一次） */
   function cdConfPalette() {
+    if (cdConfPal) return cdConfPal;
     var out = cdList().filter(function (c) {
       var r = cdRgbOf(c.hex);
       return cdRelY(r.r, r.g, r.b) >= 0.09;
     }).map(function (c) { return String(c.hex).toUpperCase(); });
-    return out.length ? out : ["#f4d271"];
+    cdConfPal = out.length ? out : ["#f4d271"];
+    return cdConfPal;
   }
-  function cdCelebrate(host) {
+  function cdCelebrate(origin) {
     var still = false;
     try { still = window.matchMedia("(prefers-reduced-motion:reduce)").matches; } catch (e) {}
     if (still) return;                      /* 降级：不画，弹窗照常开 */
     cdConfettiStop();                       /* 连点就重开一场，别叠好几层 canvas */
-    var r = host && host.getBoundingClientRect ? host.getBoundingClientRect() : null;
-    var ox = r ? r.left + r.width / 2 : window.innerWidth / 2;
-    var oy = r ? r.top + r.height / 2 : window.innerHeight / 2;
+    var W = window.innerWidth, H = window.innerHeight;
+    var ox = origin && origin.x != null ? origin.x : W / 2;
+    var oy = origin && origin.y != null ? origin.y : H / 2;
     var pal = cdConfPalette();
 
     var cv = document.createElement("canvas");
     cv.id = "cdConfetti";
     cv.setAttribute("aria-hidden", "true");
+    cv.width = Math.max(1, Math.round(W));
+    cv.height = Math.max(1, Math.round(H));
     document.body.appendChild(cv);
-    var W = window.innerWidth, H = window.innerHeight;
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
     var ctx = cv.getContext("2d");
-    ctx.scale(dpr, dpr);
 
+    var total = W < 640 ? 64 : CD_CONF_N;
     var ps = [];
     /* delay 按「帧」记：两翼比主角晚十几帧到，听感上像两发礼炮先后响 */
     function burst(x, y, ang, spread, num, power, delayMax) {
       for (var i = 0; i < num; i++) {
         var a = ang + (Math.random() - .5) * spread;
         var v = power * (0.5 + Math.random() * 0.85);
+        var h0 = 8 + Math.random() * 11;
         ps.push({
           x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
-          w: 5 + Math.random() * 7, h: 8 + Math.random() * 11,
+          w: 5 + Math.random() * 7, hh: Math.random() < .3 ? h0 * 2.2 : h0,
           rot: Math.random() * Math.PI, vr: (Math.random() - .5) * .34,
           col: pal[Math.floor(Math.random() * pal.length)],
           age: 0, delay: Math.random() * (delayMax || 0),
-          life: 1, decay: .004 + Math.random() * .0038,
-          rib: Math.random() < .3              /* 三成做成细长的飘带 */
+          life: 1, decay: .004 + Math.random() * .0038
         });
       }
     }
     /* 主角从按钮的位置向上炸开；两翼从左右下角斜着打进来 */
-    burst(ox, oy, -Math.PI / 2, Math.PI * 1.08, Math.round(CD_CONF_N * .42), 12.5, 0);
-    burst(0, H + 6, -Math.PI / 3.1, Math.PI * .34, Math.round(CD_CONF_N * .29), 18, 16);
-    burst(W, H + 6, -(Math.PI - Math.PI / 3.1), Math.PI * .34, Math.round(CD_CONF_N * .29), 18, 16);
+    burst(ox, oy, -Math.PI / 2, Math.PI * 1.08, Math.round(total * .42), 12.5, 0);
+    burst(0, H + 6, -Math.PI / 3.1, Math.PI * .34, Math.round(total * .29), 18, 16);
+    burst(W, H + 6, -(Math.PI - Math.PI / 3.1), Math.PI * .34, Math.round(total * .29), 18, 16);
 
     var start = 0, prev = 0;
     cdConf = { cv: cv, raf: 0 };
     function frame(now) {
       if (!start) { start = now; prev = now; }
-      var dt = Math.min(2.6, (now - prev) / 16.67) || 1;   /* 归一化成「60fps 下几帧」 */
+      var elapsed = now - prev;
+      if (elapsed > 0 && elapsed < 15.5) {
+        cdConf.raf = window.requestAnimationFrame(frame);
+        return;
+      }
+      var dt = Math.min(2.6, elapsed / 16.67) || 1;
       prev = now;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, W, H);
       var alive = 0;
+      var drag = Math.pow(.985, dt);
       for (var i = 0; i < ps.length; i++) {
         var p = ps[i];
         if (p.life <= 0) continue;
         p.age += dt;
-        if (p.age < p.delay) { alive++; continue; }   /* 还没轮到它出场，但别提前收场 */
-        p.vy += .24 * dt;                             /* 重力 */
-        var drag = Math.pow(.985, dt);
+        if (p.age < p.delay) { alive++; continue; }
+        p.vy += .24 * dt;
         p.vx *= drag; p.vy *= drag;
         p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.vr * dt;
         p.life -= p.decay * dt;
-        if (p.life <= 0) continue;
+        if (p.life <= 0 || p.y > H + 40) { p.life = 0; continue; }
         alive++;
-        ctx.save();
+        var c = Math.cos(p.rot), s = Math.sin(p.rot);
+        ctx.setTransform(c, s, -s, c, p.x, p.y);
         ctx.globalAlpha = p.life > 1 ? 1 : p.life;
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
         ctx.fillStyle = p.col;
-        var hh = p.rib ? p.h * 2.2 : p.h;
-        ctx.fillRect(-p.w / 2, -hh / 2, p.w, hh);
-        ctx.restore();
+        ctx.fillRect(-p.w * .5, -p.hh * .5, p.w, p.hh);
       }
-      if (alive && now - start < 4000) cdConf.raf = window.requestAnimationFrame(frame);
+      if (alive && now - start < 3200) cdConf.raf = window.requestAnimationFrame(frame);
       else cdConfettiStop();
     }
     cdConf.raf = window.requestAnimationFrame(frame);
@@ -639,20 +680,25 @@
   /* 点按钮：翻开弹窗 + 按钮自己弹一下 + 礼花 */
   function cdReveal() {
     var b = els.cdBtn;
+    var origin = null;
+    if (b && b.getBoundingClientRect) {
+      var rc = b.getBoundingClientRect();
+      origin = { x: rc.left + rc.width / 2, y: rc.top + rc.height / 2 };
+    }
     if (b) {
       b.classList.remove("popping");
-      void b.offsetWidth;                     /* 强制重排，连点也能重放这段动画 */
-      b.classList.add("popping");
-      window.setTimeout(function () { b.classList.remove("popping"); }, 560);
+      clearTimeout(cdPopTimer);
+      window.requestAnimationFrame(function () {
+        b.classList.add("popping");
+        cdPopTimer = window.setTimeout(function () { b.classList.remove("popping"); }, 560);
+      });
     }
-    /* 先开弹窗：全文那份（254 KB）是懒加载的，本地盘要几十毫秒、冷网更久，
-       让弹窗先在「只有色号、没有名字」的状态下显形，比憋着不动体感快得多。
-       全文到位后再填一次，把名字与由来补上。 */
+    var t0 = cdToday();
     cdOpen();
-    cdLoadFull().then(function () {
+    cdLoadFull(t0 && t0.i).then(function () {
       if (els.cdModal && els.cdModal.classList.contains("open")) fillCdCard();
     });
-    cdCelebrate(b);
+    window.requestAnimationFrame(function () { cdCelebrate(origin); });
   }
 
   function initColorDay() {
@@ -667,7 +713,12 @@
     if (cdBooted) return;
     cdBooted = true;
 
-    if (els.cdBtn) els.cdBtn.addEventListener("click", cdReveal);
+    if (els.cdBtn) {
+      els.cdBtn.addEventListener("click", cdReveal);
+      var warm = function () { var t1 = cdToday(); if (t1) cdLoadFull(t1.i); };
+      els.cdBtn.addEventListener("pointerenter", warm, { once: true, passive: true });
+      els.cdBtn.addEventListener("focus", warm, { once: true });
+    }
     cdTileOn();                        // 磁贴（真指针 + 非 reduced-motion 才装）
     $$("#cdModal [data-cd-close]").forEach(function (n) {
       n.addEventListener("click", cdClose);
